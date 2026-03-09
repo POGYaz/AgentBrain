@@ -17,6 +17,7 @@ from agents.base import HookContext, NodeResult, TaskNode
 from agents.calendar_agent import CalendarAgent
 from agents.email_agent import EmailAgent
 from agents.notion_agent import NotionAgent
+from agents.github_agent import GitHubAgent
 
 # ---------------------------------------------------------------------------
 # OA-02 Task graph state (SRS §5.1 TaskGraph, TaskNode)
@@ -171,7 +172,8 @@ def _get_subagent(name: str) -> Any | None:
         _REGISTRY["calendar"] = CalendarAgent()
         _REGISTRY["email"] = EmailAgent()
         _REGISTRY["notion"] = NotionAgent()
-        # github, research: add when agents exist
+        _REGISTRY["github"] = GitHubAgent()
+        # research: add when agent exists
     return _REGISTRY.get(name)
 
 
