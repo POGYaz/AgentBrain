@@ -1,0 +1,274 @@
+---
+description: React 19 component patterns, Tailwind-only styling, and Arabic RTL support. Based on real files in src/components/.
+globs: src/**/*.tsx, src/**/*.ts
+alwaysApply: false
+---
+
+# Frontend — React 19, Tailwind, RTL
+
+> Every example references a real file in `src/components/`. Component names below are the actual filenames — not placeholders.
+
+---
+
+## 1. No Class Components — Functional Only
+
+Every component is a `function`. No `class extends Component`, no `this.state`, no lifecycle methods.
+
+```tsx
+// ✅ DO — src/components/chat/MessageBubble.tsx
+import type { Message } from "@/types/api"
+
+export default function MessageBubble({ message }: { message: Message }) {
+  return (
+    <div className="rounded-2xl px-4 py-2.5 text-sm">
+      {message.content}
+    </div>
+  )
+}
+```
+
+```tsx
+// ❌ DON'T
+import { Component } from "react"
+class MessageBubble extends Component {
+  render() { return <div>{this.props.message.content}</div> }
+}
+```
+
+**State and effects — hooks only, declared before any early return:**
+
+```tsx
+// ✅ DO — src/components/chat/ChatWindow.tsx
+export default function ChatWindow() {
+  const [messages, setMessages]       = useState<Message[]>([])
+  const [subagentResults, setSubagentResults] = useState<SubagentResult[]>([])
+  const [planNodes, setPlanNodes]     = useState<TaskNode[] | null>(null)
+  const [error, setError]             = useState<ApiError | null>(null)
+  const [isStreaming, setIsStreaming] = useState(false)
+  const bottomRef                      = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" })
+  }, [messages])
+
+  // ... render
+}
+```
+
+```tsx
+// ❌ DON'T — hooks inside conditions, mixed class/function
+export default function ChatWindow() {
+  if (!sessionId) {
+    const [msgs, setMsgs] = useState([])   // rules of hooks violated
+    return null
+  }
+}
+```
+
+---
+
+## 2. Tailwind Only — No Inline Styles, No CSS Files
+
+Every visual decision is a Tailwind class. Never use `style={{}}` or create `.css` files for component-level styling.
+
+```tsx
+// ✅ DO — src/components/chat/SubagentStatusBar.tsx
+const STATUS_CLASSES: Record<string, string> = {
+  pending: "text-neutral-400",
+  running: "text-blue-500 animate-pulse",
+  done:    "text-emerald-600",
+  failed:  "text-red-500",
+}
+
+// classes chosen per status, no style prop
+<span className={STATUS_CLASSES[r.status]}>
+  {STATUS_LABELS[r.status]}
+</span>
+```
+
+```tsx
+// ❌ DON'T
+<span style={{ color: r.status === "failed" ? "red" : "green" }}>
+  {r.status}
+</span>
+```
+
+**Conditional classes — always use a ternary or a lookup object, never string concatenation:**
+
+```tsx
+// ✅ DO — src/components/plan/PlanModePreview.tsx (TaskNodeRow)
+<li className={`flex items-start gap-3 rounded-lg border px-3 py-2 text-xs
+  ${isWrite
+    ? "border-amber-200 bg-amber-50"
+    : "border-neutral-100 bg-neutral-50"
+  }`}
+>
+```
+
+```tsx
+// ❌ DON'T — string concatenation breaks Tailwind's purge
+let cls = "rounded px-2 "
+if (isWrite) cls += "bg-amber-50"  // Tailwind can't statically analyse this
+```
+
+---
+
+## 3. Arabic RTL — Per-Message, Not Per-Page (NFR-U1)
+
+RTL is applied **per message** based on content detection, not globally. The page layout stays LTR. Only the text direction of each `MessageBubble` flips.
+
+```tsx
+// ✅ DO — src/components/chat/MessageBubble.tsx
+const isArabic = (text: string) => /[\u0600-\u06FF]/.test(text)
+
+export default function MessageBubble({ message }: { message: Message }) {
+  const arabic = isArabic(message.content)
+
+  return (
+    <div
+      dir={arabic ? "rtl" : "ltr"}
+      className={`max-w-[75%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed
+        ${arabic ? "font-arabic text-right" : "text-left"}
+      `}
+    >
+      {message.content}
+    </div>
+  )
+}
+```
+
+```tsx
+// ❌ DON'T — global RTL breaks the rest of the layout
+<html dir="rtl">    {/* turns the entire app RTL */}
+
+// ❌ DON'T — hardcoded dir regardless of content
+<div dir="rtl">{message.content}</div>
+
+// ❌ DON'T — no dir attribute at all, Arabic text renders incorrectly
+<div className="text-right">{message.content}</div>
+```
+
+**Input field — also needs per-input direction detection:**
+
+```tsx
+// ✅ DO — src/components/chat/ChatWindow.tsx
+<input
+  value={input}
+  dir={isArabic(input) ? "rtl" : "ltr"}
+  onChange={(e) => setInput(e.target.value)}
+  className="flex-1 rounded-xl border border-neutral-200 px-4 py-2 text-sm"
+/>
+```
+
+---
+
+## 4. Plan Mode — Write Ops Must Be Visually Distinct (OA-06, NFR-U3)
+
+`PlanModePreview` renders `TaskNode[]` from the API. Every node with `op_type === "write"` gets amber styling. Read-only nodes get neutral styling. The user must be able to cancel before any execution.
+
+```tsx
+// ✅ DO — src/components/plan/PlanModePreview.tsx
+function TaskNodeRow({ node }: { node: TaskNode }) {
+  const isWrite = node.op_type === "write"
+  return (
+    <li className={`flex items-start gap-3 rounded-lg border px-3 py-2 text-xs
+      ${isWrite ? "border-amber-200 bg-amber-50" : "border-neutral-100 bg-neutral-50"}`}
+    >
+      <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase
+        ${isWrite ? "bg-amber-100 text-amber-700" : "bg-neutral-200 text-neutral-500"}`}
+      >
+        {isWrite ? "write" : "read"}
+      </span>
+      <span className="text-neutral-700">
+        <span className="font-medium capitalize">{node.subagent}</span>
+        {" — "}{node.description}
+      </span>
+    </li>
+  )
+}
+```
+
+```tsx
+// ❌ DON'T — no visual distinction, user can't tell what will mutate data
+{nodes.map((node) => (
+  <li key={node.node_id} className="text-sm text-neutral-600">
+    {node.tool_call}    {/* reads and writes look identical */}
+  </li>
+))}
+```
+
+**`PlanModePreview` renders in `ChatWindow` above the input — only when `planNodes !== null`:**
+
+```tsx
+// ✅ DO — src/components/chat/ChatWindow.tsx
+{planNodes && (
+  <div className="px-4 pb-2">
+    <PlanModePreview
+      nodes={planNodes}
+      onConfirm={() => setPlanNodes(null)}
+      onCancel={() => setPlanNodes(null)}
+    />
+  </div>
+)}
+```
+
+---
+
+## 5. Error Display — Use ErrorBanner, Never Raw Objects (NFR-U2, SRS §6.3)
+
+`ErrorBanner` accepts `ApiError` from `@/types/api`. It renders `error_message` (always safe for UI), the failing `subagent` name if present, and a retry button only when `retryable === true`.
+
+```tsx
+// ✅ DO — src/components/ui/ErrorBanner.tsx
+export default function ErrorBanner({ error, onRetry }: ErrorBannerProps) {
+  return (
+    <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+      <p>{error.error_message}</p>
+      {error.subagent && (
+        <p className="mt-0.5 text-xs text-red-400">Agent: {error.subagent}</p>
+      )}
+      {error.retryable && onRetry && (
+        <button onClick={onRetry} className="mt-2 text-xs font-medium text-red-600 underline">
+          Try again
+        </button>
+      )}
+    </div>
+  )
+}
+```
+
+```tsx
+// ❌ DON'T — raw error in UI, no retry, no agent name
+{error && <p className="text-red-500">{JSON.stringify(error)}</p>}
+```
+
+**In `ChatWindow`, `ErrorBanner` is always mounted from `error` state, retry re-calls `handleSend`:**
+
+```tsx
+// ✅ DO — src/components/chat/ChatWindow.tsx
+{error && (
+  <div className="px-4 pb-2">
+    <ErrorBanner error={error} onRetry={handleSend} />
+  </div>
+)}
+```
+
+---
+
+## 6. Types Live in `src/types/api.ts` — Import, Never Redefine
+
+All API shape types (`Message`, `SubagentResult`, `TaskNode`, `ApiError`, `ChatResponse`) are defined once in `src/types/api.ts` and imported everywhere. Never inline-type API shapes inside a component.
+
+```tsx
+// ✅ DO
+import type { Message, SubagentResult, TaskNode, ApiError } from "@/types/api"
+```
+
+```tsx
+// ❌ DON'T — local type that diverges from the contract
+interface LocalMessage {
+  id: string         // wrong — SRS says message_id
+  text: string       // wrong — SRS says content
+  lang: string       // wrong — SRS says language: "en" | "ar"
+}
+```

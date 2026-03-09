@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "powershell -NoLogo -NoProfile -File .cursor/hooks/before-shell.ps1",
+        "timeout": 10
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "powershell -NoLogo -NoProfile -File .cursor/hooks/before-mcp.ps1",
+        "timeout": 10
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "powershell -NoLogo -NoProfile -File .cursor/hooks/after-file-edit.ps1",
+        "timeout": 60
+      }
+    ],
+    "stop": [
+      {
+        "command": "powershell -NoLogo -NoProfile -File .cursor/hooks/stop-summary.ps1",
+        "timeout": 10
+      }
+    ]
+  }
+}

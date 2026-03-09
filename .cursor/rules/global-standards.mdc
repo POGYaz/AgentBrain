@@ -1,0 +1,196 @@
+---
+description: Global standards — credentials, async I/O, error contract (SRS §6.3). Always applied to every file in this project.
+alwaysApply: true
+---
+
+# Global Standards — Second Brain Agent
+
+---
+
+## 1. No Hardcoded Credentials
+
+Credentials, tokens, and keys are loaded from environment variables at startup. They never appear in source code, config files committed to git, LLM prompt context, or log output.
+
+**FastAPI — backend service init**
+
+```python
+# ✅ DO
+import os
+from anthropic import AsyncAnthropic
+
+claude = AsyncAnthropic(api_key=os.environ["ANTHROPIC_API_KEY"])
+notion_token = os.environ["NOTION_TOKEN"]
+github_pat   = os.environ["GITHUB_PAT"]
+```
+
+```python
+# ❌ DON'T
+claude = AsyncAnthropic(api_key="sk-ant-abc123")
+notion_token = "secret_xyz"
+```
+
+**LangGraph — MCP tool call**
+
+```python
+# ✅ DO
+async def call_notion(page_id: str) -> dict:
+    headers = {"Authorization": f"Bearer {os.environ['NOTION_TOKEN']}"}
+    async with httpx.AsyncClient() as client:
+        return await client.get(f"https://api.notion.com/v1/pages/{page_id}", headers=headers)
+```
+
+```python
+# ❌ DON'T
+async def call_notion(page_id: str) -> dict:
+    headers = {"Authorization": "Bearer secret_xyz"}   # committed to git
+    ...
+```
+
+---
+
+## 2. Always Async — No Blocking I/O
+
+Every function that does I/O (network, DB, file) must be `async def`. Never call `requests`, `time.sleep`, or any sync HTTP client inside an async context.
+
+**FastAPI route**
+
+```python
+# ✅ DO
+import httpx
+
+@router.post("/api/v1/chat")
+async def chat(request: ChatRequest, user=Depends(get_current_user)):
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(MCP_URL, json=request.model_dump())
+    return response.json()
+```
+
+```python
+# ❌ DON'T
+import requests
+
+@router.post("/api/v1/chat")
+async def chat(request: ChatRequest):
+    response = requests.post(MCP_URL, json=request.dict())  # blocks the event loop
+    return response.json()
+```
+
+**LangGraph subagent node**
+
+```python
+# ✅ DO
+async def calendar_node(state: AgentState) -> AgentState:
+    result = await calendar_agent.run(state["task_graph"]["nodes"][0])
+    return {**state, "subagent_results": state["subagent_results"] + [result]}
+```
+
+```python
+# ❌ DON'T
+def calendar_node(state: AgentState) -> AgentState:   # sync node in async graph
+    result = calendar_agent.run_sync(...)              # blocks other nodes
+    ...
+```
+
+**Parallel subagent dispatch — always use `asyncio.gather` with `return_exceptions=True`**
+
+```python
+# ✅ DO
+results = await asyncio.gather(
+    calendar_agent.run(ctx, task),
+    email_agent.run(ctx, task),
+    notion_agent.run(ctx, task),
+    return_exceptions=True,   # one failure never cancels siblings
+)
+```
+
+```python
+# ❌ DON'T
+for agent in [calendar_agent, email_agent, notion_agent]:
+    results.append(await agent.run(ctx, task))   # sequential, not parallel
+```
+
+---
+
+## 3. Error Contract (SRS §6.3)
+
+Every error response — from any FastAPI endpoint — must return this exact JSON shape. No raw exceptions, no stack traces, no Django/FastAPI default error bodies.
+
+**Shape (from SRS §6.3):**
+```json
+{
+  "error_code":    "auth_failure | rate_limit | not_found | timeout | budget_exceeded | internal_error",
+  "error_message": "Human-readable string safe to show directly in the UI",
+  "subagent":      "calendar | email | notion | github | research | null",
+  "retryable":     true
+}
+```
+
+**FastAPI — raise correctly**
+
+```python
+# ✅ DO
+from fastapi import HTTPException
+import structlog
+
+logger = structlog.get_logger()
+
+async def run_subagent(name: str, task: dict):
+    try:
+        return await dispatch(name, task)
+    except httpx.TimeoutException:
+        logger.error("subagent.timeout", subagent=name)
+        raise HTTPException(status_code=504, detail={
+            "error_code":    "timeout",
+            "error_message": f"The {name} agent took too long to respond.",
+            "subagent":      name,
+            "retryable":     True,
+        })
+    except OAuthTokenExpired:
+        raise HTTPException(status_code=401, detail={
+            "error_code":    "auth_failure",
+            "error_message": f"Your {name} session expired. Please reconnect.",
+            "subagent":      name,
+            "retryable":     False,
+        })
+```
+
+```python
+# ❌ DON'T
+async def run_subagent(name: str, task: dict):
+    try:
+        return await dispatch(name, task)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))   # raw exception in UI
+```
+
+**React 19 — consume and display the error contract**
+
+```tsx
+// ✅ DO
+interface ApiError {
+  error_code: "auth_failure" | "rate_limit" | "not_found" | "timeout" | "budget_exceeded" | "internal_error"
+  error_message: string
+  subagent: string | null
+  retryable: boolean
+}
+
+function ErrorBanner({ error, onRetry }: { error: ApiError; onRetry: () => void }) {
+  return (
+    <div className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+      <p>{error.error_message}</p>
+      {error.retryable && (
+        <button onClick={onRetry} className="mt-2 text-red-600 underline hover:text-red-800">
+          Try again
+        </button>
+      )}
+    </div>
+  )
+}
+```
+
+```tsx
+// ❌ DON'T
+catch (e) {
+  return <p className="text-red-500">{JSON.stringify(e)}</p>  // raw object in UI
+}
+```

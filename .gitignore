@@ -1,0 +1,23 @@
+# Env and secrets
+.env
+*.env.local
+
+# SQLite
+data/
+*.db
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# IDE
+.idea/
+.vscode/
+
+# Build / deps
+node_modules/
+dist/
+*.log

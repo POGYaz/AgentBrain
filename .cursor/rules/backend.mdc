@@ -1,0 +1,222 @@
+---
+description: FastAPI endpoint structure, Pydantic schemas, and error handling for routers/ and agents/. Based on SRS §6.
+globs: **/routers/*.py, **/agents/*.py
+alwaysApply: false
+---
+
+# Backend — Routers & Agents
+
+> All examples are derived from SRS §6. Field names, enums, and paths are exact — do not invent alternatives.
+
+---
+
+## 1. FastAPI Router Structure
+
+Every router file owns one resource (`chat`, `sessions`). Declare the `APIRouter` at module level with the `/api/v1` prefix. Inject auth via `Depends`.
+
+```python
+# ✅ DO — routers/chat.py
+from fastapi import APIRouter, Depends
+from schemas.chat import ChatRequest, ChatResponse
+from auth.dependencies import get_current_user
+
+router = APIRouter(prefix="/api/v1", tags=["chat"])
+
+@router.post("/chat", response_model=ChatResponse)
+async def chat(request: ChatRequest, user=Depends(get_current_user)):
+    result = await orchestrator.run(request)
+    return result
+```
+
+```python
+# ❌ DON'T — flat function, no prefix, no auth, sync
+from fastapi import FastAPI
+app = FastAPI()
+
+@app.post("/chat")          # wrong path, no /api/v1
+def chat(request: dict):    # sync handler, raw dict
+    return orchestrator.run(request)
+```
+
+**Session router — all four endpoints from SRS §6.2:**
+
+```python
+# ✅ DO — routers/sessions.py
+router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
+
+@router.post("", response_model=SessionCreateResponse)
+async def create_session(user=Depends(get_current_user)): ...
+
+@router.get("/{session_id}", response_model=SessionDetailResponse)
+async def get_session(session_id: str, user=Depends(get_current_user)): ...
+
+@router.delete("/{session_id}", status_code=204)
+async def close_session(session_id: str, user=Depends(get_current_user)): ...
+
+@router.get("/{session_id}/audit", response_model=list[AuditEntryResponse])
+async def get_audit_log(session_id: str, user=Depends(get_current_user)): ...
+```
+
+```python
+# ❌ DON'T — all routes in main.py, no auth dependency
+@app.get("/sessions/{id}")
+def get_session(id: str):   # no auth, sync, wrong path shape
+    return db.get(id)
+```
+
+---
+
+## 2. Pydantic Schemas
+
+Schemas mirror the SRS §6 field names exactly. Use `Literal` for enums. Use `Field` for constraints.
+
+```python
+# ✅ DO — schemas/chat.py
+from pydantic import BaseModel, Field
+from typing import Literal, Optional
+from uuid import UUID
+
+class ChatRequest(BaseModel):
+    session_id: UUID
+    message: str = Field(..., max_length=4096)
+    language: Literal["en", "ar", "auto"] = "auto"
+    plan_mode: bool = False
+    stream: bool = True
+
+class SubagentResult(BaseModel):
+    id: str                                              # e.g. "calendar" | "email"
+    status: Literal["pending", "running", "done", "failed"]
+    summary: Optional[str] = None
+
+class ChatResponse(BaseModel):
+    session_id: UUID
+    message_id: UUID
+    content: str
+    task_graph: Optional[dict] = None                   # populated only when plan_mode=True
+    subagent_results: list[SubagentResult] = []
+    audit_entries: list[str] = []                       # list of AuditEntry UUIDs
+    error: Optional["ErrorResponse"] = None
+```
+
+```python
+# ❌ DON'T — free-form dict, no validation, wrong field names
+class ChatRequest(BaseModel):
+    sessionId: str           # camelCase breaks the API contract
+    text: str                # wrong field name — SRS says "message"
+    lang: str = "en"         # wrong field name — SRS says "language"
+    mode: bool = False       # wrong field name — SRS says "plan_mode"
+```
+
+**Subagent NodeResult — used inside `agents/*.py`:**
+
+```python
+# ✅ DO — schemas/agents.py
+class NodeResult(BaseModel):
+    node_id: UUID
+    subagent: str
+    status: Literal["pending", "running", "done", "failed"]
+    result: Optional[dict] = None
+    error: Optional[str] = None
+    duration_ms: Optional[int] = None
+```
+
+```python
+# ❌ DON'T — return raw dict from agent node, no typing
+async def calendar_node(state):
+    try:
+        data = await mcp.call("calendar.list")
+        return {"ok": True, "data": data}     # untyped, incompatible with AgentState
+    except:
+        return {"ok": False}                  # swallowed error, no duration_ms
+```
+
+---
+
+## 3. Error Handling
+
+Map every exception type to one of the six SRS §6.3 `error_code` values. Use the `raise_api_error` helper below — never raise `HTTPException` inline with a bare string.
+
+```python
+# ✅ DO — core/errors.py  (import this everywhere)
+from fastapi import HTTPException
+from typing import Literal
+import structlog
+
+ErrorCode = Literal[
+    "auth_failure", "rate_limit", "not_found",
+    "timeout", "budget_exceeded", "internal_error"
+]
+
+def raise_api_error(
+    status: int,
+    code: ErrorCode,
+    message: str,
+    subagent: str | None = None,
+    retryable: bool = False,
+) -> None:
+    raise HTTPException(status_code=status, detail={
+        "error_code":    code,
+        "error_message": message,
+        "subagent":      subagent,
+        "retryable":     retryable,
+    })
+```
+
+```python
+# ✅ DO — how to call it inside routers/agents
+import httpx
+from core.errors import raise_api_error
+
+async def run_calendar_agent(ctx, task):
+    try:
+        return await calendar_agent.run(ctx, task)
+    except httpx.TimeoutException:
+        raise_api_error(504, "timeout",
+                        "Calendar agent timed out.", subagent="calendar", retryable=True)
+    except OAuthTokenExpired:
+        raise_api_error(401, "auth_failure",
+                        "Your Google Calendar session expired. Please reconnect.",
+                        subagent="calendar", retryable=False)
+    except MCPRateLimitError:
+        raise_api_error(429, "rate_limit",
+                        "Google Calendar rate limit hit. Try again in a moment.",
+                        subagent="calendar", retryable=True)
+```
+
+```python
+# ❌ DON'T — bare string detail, wrong status, swallowed exception
+async def run_calendar_agent(ctx, task):
+    try:
+        return await calendar_agent.run(ctx, task)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))   # raw traceback in UI
+```
+
+**Subagent failures must NOT stop other agents — catch at dispatch level:**
+
+```python
+# ✅ DO — orchestrator dispatches in parallel, isolates failures
+async def dispatch_all(ctx, tasks):
+    raw = await asyncio.gather(
+        *[safe_run(ctx, agent, task) for agent, task in tasks],
+        return_exceptions=False,
+    )
+    return raw
+
+async def safe_run(ctx, agent, task) -> NodeResult:
+    try:
+        return await agent.run(ctx, task)
+    except Exception as e:
+        logger.error("agent.failed", subagent=agent.name, error=str(e), exc_info=True)
+        return NodeResult(
+            node_id=uuid4(), subagent=agent.name,
+            status="failed", error=str(e),
+        )
+```
+
+```python
+# ❌ DON'T — one failure kills the whole request
+results = []
+for agent, task in tasks:
+    results.append(await agent.run(ctx, task))   # TimeoutException here cancels email+notion
+```
