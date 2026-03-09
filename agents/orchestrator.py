@@ -15,6 +15,7 @@ from langgraph.graph import END, START, StateGraph
 
 from agents.base import HookContext, NodeResult, TaskNode
 from agents.calendar_agent import CalendarAgent
+from agents.email_agent import EmailAgent
 
 # ---------------------------------------------------------------------------
 # OA-02 Task graph state (SRS §5.1 TaskGraph, TaskNode)
@@ -167,7 +168,8 @@ _REGISTRY: dict[str, Any] = {}
 def _get_subagent(name: str) -> Any | None:
     if not _REGISTRY:
         _REGISTRY["calendar"] = CalendarAgent()
-        # email, notion, github, research: add when agents exist
+        _REGISTRY["email"] = EmailAgent()
+        # notion, github, research: add when agents exist
     return _REGISTRY.get(name)
 
 
