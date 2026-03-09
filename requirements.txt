@@ -1,6 +1,8 @@
 fastapi==0.115.0
 langgraph
 anthropic
+structlog
+pyyaml
 httpx
 pydantic
 uvicorn[standard]
