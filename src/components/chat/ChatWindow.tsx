@@ -1,7 +1,5 @@
-// OA-09 + NFR-P1: streaming — first token target < 8s
-// OA-06: Plan Mode toggle shows task graph before executing
-// OA-07 + NFR-R3: always render SubagentStatusBar even during partial failures
-// NFR-U1: Arabic RTL per message and input. NFR-U2: human-readable errors via ErrorBanner.
+// SRS §2.4 Data Flow: session on load → message to /api/v1/chat → plan_mode toggle → streaming on
+// OA-09: streaming; OA-06: Plan Mode; NFR-U1 RTL; NFR-U2 human-readable errors
 import { useState, useRef, useEffect } from "react"
 import MessageBubble from "./MessageBubble"
 import SubagentStatusBar from "./SubagentStatusBar"
@@ -10,6 +8,7 @@ import ErrorBanner from "@/components/ui/ErrorBanner"
 import { sendChat, sendChatStream } from "@/services/chatApi"
 import type { Message, SubagentResult, TaskNode, ApiError } from "@/types/api"
 
+const STREAMING_PLACEHOLDER_ID = "__streaming__"
 const isArabic = (text: string) => /[\u0600-\u06FF]/.test(text)
 
 function newUserMessage(sessionId: string, content: string): Message {
@@ -84,18 +83,36 @@ export default function ChatWindow({ sessionId, getToken, apiBaseUrl }: ChatWind
           ])
         }
       } else {
+        // §2.4 streaming on: show assistant message and append content as deltas arrive
+        const streamingMsg = newAssistantMessage(sessionId, STREAMING_PLACEHOLDER_ID, "")
+        setMessages((prev) => [...prev, streamingMsg])
         const res = await sendChatStream(
           { session_id: sessionId, message: text, language: "auto", plan_mode: false, stream: true },
-          options
+          {
+            ...options,
+            onDelta: (chunk) => {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.message_id === STREAMING_PLACEHOLDER_ID
+                    ? { ...m, content: m.content + chunk }
+                    : m
+                )
+              )
+            }
+          }
         )
         if (res.error) {
           setError(res.error)
+          setMessages((prev) => prev.filter((m) => m.message_id !== STREAMING_PLACEHOLDER_ID))
         } else {
           setSubagentResults(res.subagent_results ?? [])
-          setMessages((prev) => [
-            ...prev,
-            newAssistantMessage(sessionId, res.message_id, res.content || "")
-          ])
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.message_id === STREAMING_PLACEHOLDER_ID
+                ? newAssistantMessage(sessionId, res.message_id || STREAMING_PLACEHOLDER_ID, res.content || m.content)
+                : m
+            )
+          )
         }
       }
     } catch (e) {

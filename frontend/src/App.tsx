@@ -1,8 +1,9 @@
+// SRS §2.4 Data Flow: session on first load → token for /api/v1/chat
 import { useEffect, useState } from "react"
 import ChatWindow from "@/components/chat/ChatWindow"
 import { createSession } from "@/services/sessionApi"
 
-const API_BASE = "" // use Vite proxy to backend
+const API_BASE = "" // Vite proxy forwards /api to backend (e.g. http://127.0.0.1:8000)
 
 export default function App() {
   const [sessionId, setSessionId] = useState<string>("")

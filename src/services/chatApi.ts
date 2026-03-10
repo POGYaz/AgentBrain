@@ -57,14 +57,20 @@ export async function sendChat(
   return data as ChatResponse
 }
 
+export interface SendChatStreamOptions extends ChatApiOptions {
+  /** Called for each streamed content chunk (SRS §2.4 flow 8 → UI). */
+  onDelta?: (chunk: string) => void
+}
+
 /**
  * Streaming: POST with stream: true, yields NDJSON chunks then final done payload.
+ * When onDelta is provided, content is pushed to the UI as it arrives (streaming on).
  */
 export async function sendChatStream(
   request: Omit<ChatRequest, "stream"> & { stream: true },
-  options: ChatApiOptions
+  options: SendChatStreamOptions
 ): Promise<ChatResponse> {
-  const { baseUrl = "", getToken } = options
+  const { baseUrl = "", getToken, onDelta } = options
   const body: ChatRequest = {
     ...request,
     stream: true,
@@ -110,8 +116,18 @@ export async function sendChatStream(
       for (const line of lines) {
         if (!line.trim()) continue
         try {
-          const payload = JSON.parse(line) as { type?: string; content?: string; message_id?: string; task_graph?: ChatResponse["task_graph"]; subagent_results?: ChatResponse["subagent_results"]; error?: ChatResponse["error"] }
-          if (payload.type === "delta" && typeof payload.content === "string") content += payload.content
+          const payload = JSON.parse(line) as {
+            type?: string
+            content?: string
+            message_id?: string
+            task_graph?: ChatResponse["task_graph"]
+            subagent_results?: ChatResponse["subagent_results"]
+            error?: ChatResponse["error"]
+          }
+          if (payload.type === "delta" && typeof payload.content === "string") {
+            content += payload.content
+            onDelta?.(payload.content)
+          }
           if (payload.type === "done") {
             messageId = payload.message_id ?? messageId
             if (payload.task_graph) taskGraph = payload.task_graph
