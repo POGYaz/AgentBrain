@@ -1,8 +1,12 @@
 fastapi==0.115.0
 langgraph
 anthropic
+structlog
+pyyaml
 httpx
 pydantic
 uvicorn[standard]
 python-dotenv
 pyjwt[crypto]
+google-auth
+google-auth-oauthlib

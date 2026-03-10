@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from config.database import init_db
-from routers import sessions
+from routers import chat, sessions
 
 
 @asynccontextmanager
@@ -25,6 +25,7 @@ app = FastAPI(
 )
 
 app.include_router(sessions.router)
+app.include_router(chat.router)
 
 
 @app.exception_handler(StarletteHTTPException)
