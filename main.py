@@ -2,6 +2,9 @@
 Second Brain Agent — FastAPI app. SRS §6, §8.1.
 Data flow §2.4: session → chat (message, plan_mode, stream) → orchestration → response.
 """
+from dotenv import load_dotenv
+load_dotenv()
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -11,12 +14,14 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from config.database import init_db
+from db.session_repo import prune_old_audit_entries
 from routers import chat, sessions
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    prune_old_audit_entries(days=30)
     yield
 
 

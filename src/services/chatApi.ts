@@ -2,7 +2,7 @@
  * Chat API — POST /api/v1/chat (SRS §6.1)
  * Supports plan_mode and stream. Uses session_id and Bearer JWT from env/caller.
  */
-import type { ChatRequest, ChatResponse, TaskNode } from "@/types/api"
+import type { ChatRequest, ChatResponse } from "@/types/api"
 
 const CHAT_URL = "/api/v1/chat"
 
@@ -102,6 +102,7 @@ export async function sendChatStream(
   let content = ""
   let taskGraph: ChatResponse["task_graph"] = null
   let subagentResults: ChatResponse["subagent_results"] = []
+  let auditEntries: ChatResponse["audit_entries"] = []
   let messageId = ""
   let error: ChatResponse["error"] = null
 
@@ -132,6 +133,9 @@ export async function sendChatStream(
             messageId = payload.message_id ?? messageId
             if (payload.task_graph) taskGraph = payload.task_graph
             if (payload.subagent_results) subagentResults = payload.subagent_results ?? []
+            if ((payload as { audit_entries?: string[] }).audit_entries) {
+              auditEntries = (payload as { audit_entries?: string[] }).audit_entries ?? []
+            }
             if (payload.error) error = payload.error
             if (typeof payload.content === "string") content = payload.content
           }
@@ -148,7 +152,7 @@ export async function sendChatStream(
     content,
     task_graph: taskGraph,
     subagent_results: subagentResults,
-    audit_entries: [],
+    audit_entries: auditEntries,
     error,
   }
 }

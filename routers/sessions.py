@@ -10,8 +10,8 @@ from fastapi.responses import Response
 
 from auth.dependencies import get_current_user
 from core.errors import raise_api_error
-from db.session_repo import close_session, create_session, get_audit_entries, get_session, touch_session
-from schemas.session import AuditEntryResponse, SessionCreateResponse, SessionDetailResponse
+from db.session_repo import close_session, create_session, get_audit_entries, get_messages, get_session, touch_session
+from schemas.session import AuditEntryResponse, SessionCreateResponse, SessionDetailResponse, SessionMessageResponse
 from auth.jwt_handler import create_access_token, create_refresh_token
 
 router = APIRouter(prefix="/api/v1/sessions", tags=["sessions"])
@@ -45,12 +45,14 @@ async def get_session_by_id(
     if not session:
         raise_api_error(404, "not_found", "Session not found.", retryable=False)
     touch_session(session_id)
+    messages = get_messages(session_id, limit=200)
     return SessionDetailResponse(
         session_id=session["session_id"],
         user_id=session["user_id"],
         created_at=session["created_at"],
         last_active=session["last_active"],
         status=session["status"],
+        messages=[SessionMessageResponse(**m) for m in messages],
     )
 
 

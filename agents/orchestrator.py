@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import uuid
+from datetime import datetime, timedelta
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -18,6 +19,11 @@ from agents.calendar_agent import CalendarAgent
 from agents.email_agent import EmailAgent
 from agents.notion_agent import NotionAgent
 from agents.github_agent import GitHubAgent
+from hooks.on_budget_exceeded import on_budget_exceeded
+try:
+    from agents.web_research_agent import WebResearchAgent
+except Exception:
+    WebResearchAgent = None
 
 # ---------------------------------------------------------------------------
 # OA-02 Task graph state (SRS §5.1 TaskGraph, TaskNode)
@@ -26,11 +32,14 @@ from agents.github_agent import GitHubAgent
 
 class OrchestratorState(TypedDict, total=False):
     intent_raw: str
+    history: list[dict[str, Any]]
     plan_mode: bool
     session_id: str
     nodes: list[dict[str, Any]]
     edges: list[dict[str, str]]
     results: dict[str, dict[str, Any]]
+    budget_exceeded: bool
+    budget_message: str
     summary: str
 
 
@@ -51,20 +60,49 @@ def _make_task_graph_serial(state: OrchestratorState) -> dict:
 # ---------------------------------------------------------------------------
 
 SUPPORTED_SUBAGENTS = {"calendar", "email", "notion", "github", "research"}
+DEFAULT_TOOL_CALL_BUDGET = int(os.getenv("TOOL_CALL_BUDGET", "8"))
+WRITE_VERBS = ("create", "update", "delete", "append", "send", "modify", "archive", "move")
 
 
-def _decompose_with_llm(intent: str) -> list[dict[str, Any]]:
+def _infer_op_type(tool_call: str) -> str:
+    action = tool_call.split(".", 1)[-1]
+    return "write" if any(action.startswith(verb) for verb in WRITE_VERBS) else "read"
+
+
+def _describe_tool_call(subagent: str, tool_call: str, params: dict[str, Any]) -> str:
+    action = tool_call.split(".", 1)[-1].replace("_", " ")
+    if subagent == "calendar" and tool_call == "calendar.list_events":
+        return f"list events from {params.get('start_date')} to {params.get('end_date')}"
+    if subagent == "email" and tool_call == "email.list_inbox":
+        return f"list inbox emails ({params.get('q', params.get('filter', 'default filter'))})"
+    if subagent == "notion" and tool_call == "notion.search":
+        return f"search Notion for '{params.get('query', '')[:80]}'"
+    if subagent == "github" and tool_call == "github.list_commits":
+        return f"list commits for {params.get('owner', 'owner')}/{params.get('repo', 'repo')}"
+    if subagent == "research":
+        return f"{action}: {params.get('query', params.get('url', ''))}"
+    return action
+
+
+def _decompose_with_llm(intent: str, history: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Use Claude to decompose intent into subtasks. Returns list of {subagent, tool_call, params}."""
     api_key = os.getenv("ANTHROPIC_API_KEY")
     if not api_key:
         return _decompose_fallback(intent)
 
     try:
-        import anthropic
-        client = anthropic.AsyncAnthropic(api_key=api_key)
+        history_text = ""
+        if history:
+            lines = []
+            for item in history[-8:]:
+                role = item.get("role", "user")
+                content = str(item.get("content", ""))[:300]
+                lines.append(f"{role}: {content}")
+            history_text = "\nRecent history:\n" + "\n".join(lines)
         prompt = f"""You are the planner for a personal assistant. Given the user message below, output a JSON array of subtasks. Each subtask must have: "subagent" (one of: calendar, email, notion, github, research), "tool_call" (e.g. calendar.list_events, email.list_inbox), "params" (object with required parameters for that tool). Keep 1-5 subtasks. Only use supported subagents.
 
 User message: {intent}
+{history_text}
 
 Respond with ONLY a JSON array, no markdown or explanation. Example: [{{"subagent":"calendar","tool_call":"calendar.list_events","params":{{"start_date":"2025-03-10","end_date":"2025-03-16"}}}}]"""
         # Synchronous call for simplicity in a sync node; we run invoke in async context
@@ -93,17 +131,24 @@ def _decompose_fallback(intent: str) -> list[dict[str, Any]]:
     """Rule-based fallback when no LLM: keyword -> one or two subtasks (OA-02: at least 2 for multi-intent)."""
     intent_lower = intent.lower()
     tasks = []
-    if any(w in intent_lower for w in ("calendar", "event", "schedule", "week", "meeting", "slot")):
+    # Use tomorrow when user says "tomorrow", else default week
+    if "tomorrow" in intent_lower:
+        t = (datetime.utcnow() + timedelta(days=1)).date()
+        start_date = t.isoformat()
+        end_date = (t + timedelta(days=1)).isoformat()
+    else:
+        start_date, end_date = "2025-03-10", "2025-03-16"
+    if any(w in intent_lower for w in ("calendar", "event", "schedule", "week", "meeting", "slot", "tomorrow")):
         tasks.append({
             "subagent": "calendar",
             "tool_call": "calendar.list_events",
-            "params": {"start_date": "2025-03-10", "end_date": "2025-03-16"},
+            "params": {"start_date": start_date, "end_date": end_date},
         })
     if any(w in intent_lower for w in ("email", "inbox", "mail")):
         tasks.append({
             "subagent": "email",
             "tool_call": "email.list_inbox",
-            "params": {"filter": "unread"},
+            "params": {"q": "is:unread", "max_results": 10},
         })
     if any(w in intent_lower for w in ("notion", "note", "goal", "second brain")):
         tasks.append({
@@ -114,19 +159,19 @@ def _decompose_fallback(intent: str) -> list[dict[str, Any]]:
     if any(w in intent_lower for w in ("github", "commit", "pr", "repo")):
         tasks.append({
             "subagent": "github",
-            "tool_call": "github.get_commits",
-            "params": {},
+            "tool_call": "github.list_commits",
+            "params": {"owner": "POGYaz", "repo": "AgentBrain", "per_page": 10},
         })
     if any(w in intent_lower for w in ("search", "research", "find", "look up")):
         tasks.append({
             "subagent": "research",
-            "tool_call": "research.search",
+            "tool_call": "research.search_web",
             "params": {"query": intent[:200]},
         })
     if not tasks:
         tasks = [
             {"subagent": "calendar", "tool_call": "calendar.list_events", "params": {"start_date": "2025-03-10", "end_date": "2025-03-16"}},
-            {"subagent": "research", "tool_call": "research.search", "params": {"query": intent[:200]}},
+            {"subagent": "research", "tool_call": "research.search_web", "params": {"query": intent[:200]}},
         ]
     return tasks
 
@@ -135,17 +180,22 @@ def decompose_node(state: OrchestratorState) -> dict[str, Any]:
     """OA-02: Decompose user intent into a task graph (nodes + edges)."""
     intent = state.get("intent_raw") or ""
     plan_mode = state.get("plan_mode", False)
-    raw_tasks = _decompose_with_llm(intent)
+    raw_tasks = _decompose_with_llm(intent, history=state.get("history"))
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, str]] = []
     for i, t in enumerate(raw_tasks):
+        subagent = t.get("subagent", "research")
+        tool_call = t.get("tool_call", "research.search_web")
+        params = t.get("params") if isinstance(t.get("params"), dict) else {}
         node_id = str(uuid.uuid4())
         nodes.append({
             "node_id": node_id,
-            "subagent": t.get("subagent", "research"),
-            "tool_call": t.get("tool_call", "research.search"),
+            "subagent": subagent,
+            "tool_call": tool_call,
+            "op_type": _infer_op_type(tool_call),
+            "description": _describe_tool_call(subagent, tool_call, params),
             "status": "pending",
-            "result": t.get("params"),
+            "result": params,
             "error": None,
             "duration_ms": None,
         })
@@ -173,7 +223,8 @@ def _get_subagent(name: str) -> Any | None:
         _REGISTRY["email"] = EmailAgent()
         _REGISTRY["notion"] = NotionAgent()
         _REGISTRY["github"] = GitHubAgent()
-        # research: add when agent exists
+        if WebResearchAgent is not None:
+            _REGISTRY["research"] = WebResearchAgent()
     return _REGISTRY.get(name)
 
 
@@ -186,12 +237,14 @@ async def _run_one(
     subagent_name = node_dict.get("subagent", "")
     agent = _get_subagent(subagent_name)
     ctx = HookContext(session_id=session_id, node_id=node_id)
+    params = dict(node_dict.get("result") or {})
+    params.setdefault("session_id", session_id)
     node = TaskNode(
         node_id=node_dict["node_id"],
         subagent=node_dict["subagent"],
         tool_call=node_dict["tool_call"],
         status="pending",
-        result=node_dict.get("result"),
+        result=params,
     )
     if not agent:
         return node_id, NodeResult(
@@ -225,9 +278,33 @@ async def dispatch_node(state: OrchestratorState) -> dict[str, Any]:
     session_id = state.get("session_id") or "default"
     nodes = state.get("nodes") or []
     if not nodes:
-        return {"results": {}}
-    pairs = await _dispatch_all(session_id, nodes)
-    return {"results": {nid: res for nid, res in pairs}}
+        return {"results": {}, "budget_exceeded": False, "budget_message": ""}
+    budget = DEFAULT_TOOL_CALL_BUDGET
+    within_budget = nodes[:budget]
+    over_budget = nodes[budget:]
+    pairs = await _dispatch_all(session_id, within_budget)
+    results = {nid: res for nid, res in pairs}
+
+    budget_exceeded = len(over_budget) > 0
+    budget_message = ""
+    if budget_exceeded:
+        budget_message = (
+            f"Tool-call budget exceeded: executed {len(within_budget)} of {len(nodes)} planned tasks. "
+            "Returning partial results."
+        )
+        await on_budget_exceeded(session_id=session_id, message=budget_message)
+        for node in over_budget:
+            node_id = node["node_id"]
+            results[node_id] = NodeResult(
+                node_id=node_id,
+                subagent=node.get("subagent", ""),
+                status="failed",
+                error="budget_exceeded",
+                duration_ms=0,
+                summary="Skipped due to tool-call budget limit.",
+            ).model_dump()
+
+    return {"results": results, "budget_exceeded": budget_exceeded, "budget_message": budget_message}
 
 
 # ---------------------------------------------------------------------------
@@ -250,6 +327,8 @@ def aggregate_node(state: OrchestratorState) -> dict[str, Any]:
             parts.append(f"[{sub}] Failed: {err or 'unknown'}")
         else:
             parts.append(f"[{sub}] {status}")
+    if state.get("budget_exceeded"):
+        parts.append(state.get("budget_message") or "Tool-call budget exceeded; partial results returned.")
     summary = "\n".join(parts) if parts else "No subagent results."
     return {"summary": summary}
 
@@ -300,6 +379,7 @@ def run(
     """Sync run (uses invoke). Prefer run_async from async code."""
     initial: OrchestratorState = {
         "intent_raw": intent_raw,
+        "history": [],
         "plan_mode": plan_mode,
         "session_id": session_id,
     }
@@ -313,6 +393,7 @@ async def run_async(
     intent_raw: str,
     plan_mode: bool,
     session_id: str = "default",
+    history: list[dict[str, Any]] | None = None,
 ) -> tuple[dict | None, str, list[dict[str, Any]]]:
     """
     Run the orchestrator. Returns (task_graph, summary, subagent_results).
@@ -320,6 +401,7 @@ async def run_async(
     """
     initial: OrchestratorState = {
         "intent_raw": intent_raw,
+        "history": history or [],
         "plan_mode": plan_mode,
         "session_id": session_id,
     }

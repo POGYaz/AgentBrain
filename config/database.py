@@ -27,7 +27,7 @@ def get_connection():
 
 
 def init_db() -> None:
-    """Create Session and AuditEntry tables if they do not exist."""
+    """Create Session, Message and AuditEntry tables if they do not exist."""
     with get_connection() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS session (
@@ -36,6 +36,17 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 last_active TEXT NOT NULL,
                 status TEXT NOT NULL CHECK (status IN ('active', 'expired', 'closed'))
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS message (
+                message_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                content TEXT NOT NULL,
+                language TEXT NOT NULL CHECK (language IN ('en', 'ar', 'auto')),
+                timestamp TEXT NOT NULL,
+                FOREIGN KEY (session_id) REFERENCES session(session_id)
             )
         """)
         conn.execute("""
@@ -51,3 +62,5 @@ def init_db() -> None:
                 FOREIGN KEY (session_id) REFERENCES session(session_id)
             )
         """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_message_session_time ON message(session_id, timestamp)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_session_time ON audit_entry(session_id, timestamp)")

@@ -32,7 +32,7 @@ export interface ChatResponse {
   session_id: string
   message_id: string
   content: string
-  task_graph: { nodes: TaskNode[]; edges: string[][] } | null
+  task_graph: { nodes: TaskNode[]; edges: { source: string; target: string }[] } | null
   subagent_results: SubagentResult[]
   audit_entries: string[]
   error: ApiError | null

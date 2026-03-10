@@ -15,6 +15,8 @@ import yaml
 from pathlib import Path
 from pydantic import BaseModel
 from typing import Literal, Optional
+from hooks.on_error import on_error
+from hooks.post_action import post_action
 
 logger = structlog.get_logger()
 
@@ -87,6 +89,7 @@ class BaseSubagent(ABC):
         try:
             result = await self._call_with_retry(node)
             duration_ms = int((time.monotonic() - start) * 1000)
+            await post_action(ctx, action=node.tool_call, result=result)
             logger.info("subagent.done", subagent=self.name,
                         node_id=node.node_id, duration_ms=duration_ms)
             return NodeResult(
@@ -95,6 +98,7 @@ class BaseSubagent(ABC):
             )
         except Exception as e:
             duration_ms = int((time.monotonic() - start) * 1000)
+            await on_error(ctx, action=node.tool_call, error_message=str(e))
             logger.error("subagent.failed", subagent=self.name,
                          node_id=node.node_id, error=str(e), exc_info=True)
             return NodeResult(

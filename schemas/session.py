@@ -25,6 +25,16 @@ class SessionDetailResponse(BaseModel):
     created_at: str
     last_active: str
     status: Literal["active", "expired", "closed"]
+    messages: list["SessionMessageResponse"] = Field(default_factory=list)
+
+
+class SessionMessageResponse(BaseModel):
+    message_id: str
+    session_id: str
+    role: Literal["user", "assistant"]
+    content: str
+    language: Literal["en", "ar", "auto"]
+    timestamp: str
 
 
 class AuditEntryResponse(BaseModel):
